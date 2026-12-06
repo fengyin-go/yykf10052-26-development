@@ -68,3 +68,52 @@ export async function loadOverview(): Promise<OverviewResult> {
   if (!response.ok) throw new Error('运营概览读取失败')
   return await response.json()
 }
+
+// 在线验证补核：从原待补单接收补链依据，恢复一次有效核验。
+export async function submitRecheck(
+  id: number,
+  specifiedChain = '',
+  simulateInterrupt = false,
+): Promise<ActionResult> {
+  const response = await request(`/api/ocsp/${id}/recheck`, {
+    method: 'POST',
+    body: JSON.stringify({
+      specified_chain: specifiedChain,
+      simulate_interrupt: simulateInterrupt,
+    }),
+  })
+  return await response.json()
+}
+
+// 补核回包中断后在原轮重试，轮次保持不变。
+export async function retryRecheck(id: number): Promise<ActionResult> {
+  const response = await request(`/api/ocsp/${id}/retry`, { method: 'POST' })
+  return await response.json()
+}
+
+// 送达待补链复核回执，确认末端实际采用的完整依据。
+export async function confirmReceipt(id: number): Promise<ActionResult> {
+  const response = await request(`/api/ocsp/${id}/receipt`, { method: 'POST' })
+  return await response.json()
+}
+
+// 迟到的旧轮验证回包：只能登记到实际发起的旧轮，可查但不生效。
+export async function registerLatePacket(
+  id: number,
+  roundNo: number,
+  isValid = false,
+  note = '',
+): Promise<ActionResult> {
+  const response = await request(`/api/ocsp/${id}/late-packet`, {
+    method: 'POST',
+    body: JSON.stringify({ round_no: roundNo, is_valid: isValid, note }),
+  })
+  return await response.json()
+}
+
+// 证书链确认详情：旧轮回包、实际领用链与本轮唯一结论逐项对照。
+export async function chainReview(id: number): Promise<Record<string, unknown>> {
+  const response = await request(`/api/ocsp/${id}/chain-review`)
+  if (!response.ok) throw new Error('证书链确认详情读取失败')
+  return await response.json()
+}

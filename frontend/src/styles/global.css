@@ -251,3 +251,15 @@ h2 {
     max-height: 90dvh;
   }
 }
+
+/* 证书链确认详情弹窗：旧轮、领用链与本轮唯一结论逐项对照。 */
+.review-modal { width: min(760px, 100%); }
+.review-grid {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 6px 12px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.review-grid dt { color: #64748b; font-weight: 600; }
+.review-grid dd { margin: 0; color: #0f172a; word-break: break-all; white-space: pre-wrap; }

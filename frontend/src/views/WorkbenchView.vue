@@ -90,6 +90,21 @@
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
     </footer>
+
+    <div v-if="reviewDetail" class="modal-backdrop" data-testid="review-modal" @click.self="reviewDetail = null">
+      <div class="modal review-modal">
+        <h3>证书链确认详情 · {{ reviewDetail['验证编号'] }}</h3>
+        <dl class="review-grid">
+          <template v-for="(value, key) in reviewDetail" :key="String(key)">
+            <dt v-if="key !== 'ok' && key !== 'message'">{{ key }}</dt>
+            <dd v-if="key !== 'ok' && key !== 'message'">{{ formatDetail(value) }}</dd>
+          </template>
+        </dl>
+        <div class="page-actions">
+          <button class="btn primary" type="button" @click="reviewDetail = null">关闭</button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -97,13 +112,18 @@
 import { computed, onMounted, ref } from 'vue'
 
 import {
+  chainReview,
+  confirmReceipt,
   createEntry,
   downloadEntries,
   listEntries,
   moduleMeta,
+  registerLatePacket,
+  retryRecheck,
   runAction as applyAction,
+  submitRecheck,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { ActionResult, EntryRow } from '@/data/types'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,14 +135,22 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
-const stats = computed(() => [
-  { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
-  {
-    label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
-  },
-])
+const reviewDetail = ref<Record<string, unknown> | null>(null)
+// 在线验证补核专用动作不走通用资源路由，改调补核接口。
+const OCSP_RECHECK_ACTIONS = ['提交补核', '中断补核重试', '回执确认', '登记旧轮回包', '查补链复核']
+const stats = computed(() => {
+  const pendingLike = meta.key === 'ocsp'
+    ? rows.value.filter((row) => ['待补链', '核验中', '待确认'].includes(String(row.status))).length
+    : rows.value.filter((row) => row.status === meta.statuses[1]).length
+  return [
+    { label: meta.metrics[0], value: total.value },
+    { label: meta.metrics[1], value: pendingLike },
+    {
+      label: meta.metrics[2],
+      value: rows.value.filter((row) => String(row.status) === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    },
+  ]
+})
 const statusSummary = computed(() =>
   meta.statuses.map((status) => ({
     status,
@@ -165,12 +193,44 @@ async function submitCreate() {
   }
 }
 
+function formatDetail(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+async function runOcspAction(action: string, row: EntryRow): Promise<ActionResult> {
+  const id = Number(row.id)
+  if (action === '提交补核') {
+    const chainCode = window.prompt('指定采用的已批准完整链编号（留空则优先使用已取证链，如 K1）：', String(row['指定链'] ?? ''))
+    if (chainCode === null) return { ok: true, message: '已取消补核' }
+    const interrupt = window.confirm('是否模拟补核回包中断？（确定=中断演练，取消=正常补核）')
+    return await submitRecheck(id, chainCode.trim(), interrupt)
+  }
+  if (action === '中断补核重试') return await retryRecheck(id)
+  if (action === '回执确认') return await confirmReceipt(id)
+  if (action === '登记旧轮回包') {
+    const roundText = window.prompt('迟到回包实际发起的旧轮轮次：', '1')
+    if (roundText === null) return { ok: true, message: '已取消登记' }
+    const roundNo = Number(roundText)
+    if (!Number.isInteger(roundNo) || roundNo < 1) throw new Error('轮次必须为正整数')
+    return await registerLatePacket(id, roundNo, false, '值班员补登记的旧轮迟到回包，可查但不生效')
+  }
+  if (action === '查补链复核') {
+    reviewDetail.value = await chainReview(id)
+    return { ok: true, message: '证书链确认详情已打开' }
+  }
+  throw new Error(`未识别的在线验证动作：${action}`)
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const result = meta.key === 'ocsp' && OCSP_RECHECK_ACTIONS.includes(action)
+      ? await runOcspAction(action, row)
+      : await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
-    await reload()
+    if (action !== '查补链复核') await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
   }
